@@ -1,8 +1,8 @@
 import { cents, type ReceiptWorkspace } from "./receipts.ts";
 
-export type ReportShipment = { id: string; harvest_date: string; trader_id: string; variety_id: string; plot_id: string; containers: number; harvest_quantity?: number; picking_cost: string | number | null };
+export type ReportShipment = { id: string; is_windfall?: boolean; shipment_note?: string; harvest_date: string; trader_id: string; variety_id: string; plot_id: string; containers: number; harvest_quantity?: number; picking_cost: string | number | null };
 export type ReportData = Omit<ReceiptWorkspace, "shipments"> & { shipments: ReportShipment[] };
-export type ReportFilters = { from: string; to: string; trader: string; variety: string; plot: string };
+export type ReportFilters = { from: string; to: string; trader: string; variety: string; plot: string; fruit?: string };
 export type ReportRow = { shipment: ReportShipment; paid: number; unpaid: number; kg: number; revenue: number; cost: number | null; age: number | null };
 
 // Allocate every cent once, even when one receipt line spans several shipments.
@@ -31,7 +31,8 @@ export function buildReport(data: ReportData, filters: ReportFilters, today: str
     }
   }
   return data.shipments.filter((s) => (!filters.from || s.harvest_date >= filters.from) && (!filters.to || s.harvest_date <= filters.to)
-    && (!filters.trader || s.trader_id === filters.trader) && (!filters.variety || s.variety_id === filters.variety) && (!filters.plot || s.plot_id === filters.plot))
+    && (!filters.trader || s.trader_id === filters.trader) && (!filters.variety || s.variety_id === filters.variety) && (!filters.plot || s.plot_id === filters.plot)
+    && (!filters.fruit || !!s.is_windfall === (filters.fruit === "windfall")))
     .map((shipment) => {
       const total = totals.get(shipment.id) || { paid: 0, kg: 0, revenue: 0 };
       return { shipment, ...total, unpaid: Math.max(0, Math.round((Number(shipment.containers) - total.paid) * 1000) / 1000),
@@ -55,8 +56,8 @@ export function groupReport(rows: ReportRow[], keyFor: (row: ReportRow) => strin
 }
 
 // Missing months remain explicit gaps; prices are weighted by allocated net kg.
-export function monthlyVarietyPrices(rows: ReportRow[]) {
-  const groups = groupReport(rows.filter(r => /^\d{4}-\d{2}/.test(r.shipment.harvest_date)), r => JSON.stringify([r.shipment.variety_id, r.shipment.harvest_date.slice(0,7)])).filter(g => g.kg > 0);
+export function monthlyVarietyPrices(rows: ReportRow[], includeWindfall = false) {
+  const groups = groupReport(rows.filter(r => (includeWindfall || !r.shipment.is_windfall) && /^\d{4}-\d{2}/.test(r.shipment.harvest_date)), r => JSON.stringify([r.shipment.variety_id + (r.shipment.is_windfall ? ":windfall" : ""), r.shipment.harvest_date.slice(0,7)])).filter(g => g.kg > 0);
   const dates = groups.map(g => JSON.parse(g.key)[1] as string).sort();
   const months: string[] = [];
   if (dates.length) {
@@ -65,7 +66,7 @@ export function monthlyVarietyPrices(rows: ReportRow[]) {
   }
   const ids = [...new Set(groups.map(g => JSON.parse(g.key)[0] as string))].sort();
   const byKey = new Map(groups.map(g => [g.key,g]));
-  return { months, series: ids.map(id => ({ id, points: months.map(month => {
+  return { months, series: ids.map(id => ({ id, varietyId: id.split(":")[0], is_windfall: id.endsWith(":windfall"), points: months.map(month => {
     const g = byKey.get(JSON.stringify([id,month]));
     return g ? { month, kg:g.kg, revenue:g.revenue, price:g.revenue/100/g.kg } : null;
   }) })) };

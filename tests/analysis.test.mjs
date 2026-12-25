@@ -34,7 +34,7 @@ test("Loss lines preserve each selected shipment date and signed calendar-day ga
   assert.equal(shipmentDateGap("2026-10-25",""),null);
   const data={receipts:[{id:"r",trader_id:"1",status:"confirmed",lines:[{id:"l",variety_id:"2",trader_date:"2026-10-26",gross_weight:"657",containers:"2",tare_weight:"40",net_weight:"560",allocations:[{harvest_event_id:"1",containers:"1",net_weight:"200"},{harvest_event_id:"2",containers:"1",net_weight:"360"}]}]}]};
   const rows=[{shipment:{id:"1",harvest_date:"2026-10-25"}},{shipment:{id:"2",harvest_date:"2026-10-27"}}];
-  assert.deepEqual(lossReport(data,rows)[0].shipments,[{id:"1",date:"2026-10-25",days:1},{id:"2",date:"2026-10-27",days:-1}]);
+  assert.deepEqual(lossReport(data,rows)[0].shipments,[{id:"1",date:"2026-10-25",days:1,is_windfall:false,shipment_note:undefined},{id:"2",date:"2026-10-27",days:-1,is_windfall:false,shipment_note:undefined}]);
   assert.equal(lossReport(data,[rows[1]])[0].shipments.length,1,"Dates respect the report filters");
 });
 

@@ -35,6 +35,9 @@ test("Money calculations and matching use explicit amounts and shipment dates", 
   assert.equal(suggestions[0].id, "1");
   assert.equal(suggestions[0].days, 1);
   assert.equal(suggestions.length, 2, "Other traders are excluded");
+  const fallen={...shipments[0],id:'fallen',is_windfall:true};
+  assert.equal(matchCandidates([...shipments,fallen],draft,draft.lines[0]).some(s=>s.is_windfall),false);
+  assert.deepEqual(matchCandidates([...shipments,fallen],draft,{...draft.lines[0],is_windfall:true}).map(s=>s.id),['fallen']);
   assert.equal(draft.lines[0].allocations.length, 1, "Suggestions do not change assignments");
   const usedShipment = { ...shipments[0], used_containers: 2 };
   assert.equal(availableContainers(usedShipment, draft, { ...draft, status: "confirmed" }, draft.lines[0].id), 2, "An edited receipt gets its own capacity back");
@@ -440,6 +443,56 @@ test("Receipt SQL enforces atomic accounting, permissions and allocation limits"
       // A legacy insert without the new column remains supported.
       const [legacy]=await asUser(worker,"insert into harvest_events(trader_id,harvest_date,variety_id,plot_id,containers,container_size) values(1,'2026-11-01',1,1,2,'קטן') returning harvest_quantity,picking_cost");
       assert.equal(Number(legacy.harvest_quantity),2);assert.equal(Number(legacy.picking_cost),260);
+    });
+    await t.test("Windfall and shipment notes preserve history, enforce homogeneous lines and allow audited notes after payment", async () => {
+      const before=(await db.query("select id,containers,harvest_quantity,picking_cost,picking_rate,edit_version from harvest_events order by id")).rows;
+      await db.exec(await read("supabase/migrations/012_windfall_shipment_notes.sql"));
+      assert.deepEqual((await db.query("select id,containers,harvest_quantity,picking_cost,picking_rate,edit_version from harvest_events order by id")).rows,before);
+      assert.equal((await db.query("select count(*)::int n from harvest_events where is_windfall or shipment_note<>''")).rows[0].n,0);
+      assert.equal((await db.query("select count(*)::int n from farm_receipt_lines where is_windfall")).rows[0].n,0);
+      const insert=async(windfall,note='',user=worker)=>(await asUser(user,"insert into harvest_events(trader_id,harvest_date,variety_id,plot_id,containers,harvest_quantity,container_size,is_windfall,shipment_note) values(1,'2026-12-25',1,1,2,1.25,'קטן',$1,$2) returning *",[windfall,note]))[0];
+      const normal=await insert(false),windfall=await insert(true,'נאסף לאחר הרוח <b>טקסט</b>');
+      const id=String(windfall.id);
+      assert.equal(Number(windfall.picking_cost),Number(normal.picking_cost));
+      assert.equal(Number(windfall.containers),2);assert.equal(Number(windfall.harvest_quantity),1.25);
+      await assert.rejects(insert(true,'x'.repeat(251)),/check constraint/);
+      await assert.rejects(insert(true,'note',viewer),/row-level security/);
+      const update=async(version,note,type=true,user=worker,quantity=1.25)=>(await asUser(user,"select edit_farm_shipment_details($1,$2,'2026-12-25',1,1,$3,'1',null,$4,$5) s",[id,version,quantity,type,note]))[0].s;
+      const wrong=receipt([{...line({shipment:id,variety:'1'}),is_windfall:false}]);
+      for(const finalize of [false,true])await assert.rejects(save(wrong,finalize),/FRUIT_TYPE_MISMATCH/);
+      assert.equal((await db.query("select count(*)::int n from farm_receipts where id=$1",[wrong.id])).rows[0].n,0,"Failed match rolls back the complete receipt");
+      const draft=receipt([{...line({shipment:id,variety:'1'}),is_windfall:true}]);
+      draft.version=(await save(draft,false)).version;
+      assert.equal((await asUser(worker,"select get_shipment_edit_state($1) s",[id]))[0].s.has_active_allocation,true);
+      await assert.rejects(update(0,'',false),/LINKED_FRUIT_TYPE/);
+      await update(0,'הערה בטיוטה');
+      const normalLine={...line({shipment:String(normal.id),variety:'1',containers:'2',net:'200',price:'4'}),is_windfall:false};
+      const fallenLine={...line({shipment:id,variety:'1',containers:'2',net:'150',price:'1.5'}),is_windfall:true};
+      const mixed=receipt([normalLine,fallenLine]);
+      const saved=await save(mixed);
+      await assert.rejects(update(1,'paid quantity',true,admin,1.5),/PAID_SHIPMENT_LOCKED/);
+      await assert.rejects(update(1,'paid type',false),/PAID_SHIPMENT_LOCKED|LINKED_FRUIT_TYPE/);
+      await assert.rejects(update(1,'x'.repeat(251)),/INVALID_SHIPMENT_NOTE/);
+      await assert.rejects(update(1,'viewer',true,viewer),/FORBIDDEN/);
+      const changed=await update(1,'הערה לאחר תשלום');
+      assert.equal(changed.shipment_note,'הערה לאחר תשלום');assert.equal(changed.edit_version,2);
+      await assert.rejects(update(1,'stale'),/STALE_SHIPMENT/);
+      let stored=(await db.query('select * from harvest_events where id=$1',[windfall.id])).rows[0];
+      assert.equal(stored.is_windfall,true);assert.equal(Number(stored.picking_cost),Number(windfall.picking_cost));
+      await update(2,'');
+      stored=(await db.query('select * from harvest_events where id=$1',[windfall.id])).rows[0];assert.equal(stored.shipment_note,'');
+      const workspace=(await asUser(admin,'select get_receipt_workspace() d'))[0].d;
+      assert.equal(workspace.shipments.find(s=>s.id===id).is_windfall,true);
+      assert.equal(workspace.receipts.find(r=>r.id===mixed.id).lines[1].is_windfall,true);
+      const reports=(await asUser(admin,'select get_farm_reports() d'))[0].d;
+      assert.equal(reports.shipments.find(s=>s.id===id).is_windfall,true);
+      assert.equal(reports.shipments.find(s=>s.id===id).shipment_note,'');
+      assert.equal(Number((await weights()).find(s=>s.harvest_event_id===id).net_weight),150);
+      assert.ok((await asUser(admin,"select * from audit_log where action='shipment_details_updated' and entity_id=$1",[id])).length>=3);
+      // Cancelled history keeps its original line type; only active links block reclassification.
+      await asUser(admin,"select cancel_farm_receipt($1,$2,'test')",[mixed.id,saved.version]);
+      await asUser(admin,"select cancel_farm_receipt($1,$2,'test')",[draft.id,draft.version]);
+      assert.equal((await update(3,'',false)).is_windfall,false);
     });
   } finally { await db.close(); }
 });

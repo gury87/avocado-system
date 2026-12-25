@@ -13,10 +13,13 @@ import { defaultEntry, isOverdue, shipmentAge } from "./lib/catalog";
 import type { PaidWeight } from "./lib/receipts";
 import ShipmentEditor from "./components/ShipmentEditor";
 import { sortShipments, type ShipmentSort, type ShipmentSortKey } from "./lib/shipments";
+import ShipmentMarkers, { FruitFilter, WindfallBadge } from "./components/ShipmentMarkers";
 
 const today = new Date().toISOString().split("T")[0];
 
 type Shipment = {
+  is_windfall: boolean;
+  shipment_note: string;
   id: string;
   date: string;
   variety: string;
@@ -92,6 +95,7 @@ function FarmApp() {
   const [shipmentLimit, setShipmentLimit] = useState("5");
   const [varietyFilter, setVarietyFilter] = useState("");
   const [plotFilter, setPlotFilter] = useState("");
+  const [fruitFilter, setFruitFilter] = useState("");
   const [listFilters, setListFilters] = useState({
     variety: "",
     plot: "",
@@ -103,6 +107,7 @@ function FarmApp() {
     listFilters.fromDate && listFilters.toDate && listFilters.fromDate > listFilters.toDate
   );
   const listShipments = sortShipments(shipments.filter((shipment) =>
+    (!fruitFilter || shipment.is_windfall === (fruitFilter === "windfall")) &&
     !invalidDateRange &&
     (!listFilters.variety || shipment.variety === listFilters.variety) &&
     (!listFilters.plot || shipment.plot === listFilters.plot) &&
@@ -123,6 +128,7 @@ function FarmApp() {
     .sort((a, b) => a.localeCompare(b, "he"));
   const filteredShipments = shipments.filter(
     (shipment) =>
+      (!fruitFilter || shipment.is_windfall === (fruitFilter === "windfall")) &&
       (!varietyFilter || shipment.variety === varietyFilter) &&
       (!plotFilter || shipment.plot === plotFilter)
   );
@@ -137,12 +143,15 @@ function FarmApp() {
     plot: defaultEntry(catalog.plots, "3"),
     containers: 1,
     picker: "נביל",
+    is_windfall: false,
+    shipment_note: "",
   });
 
   // Reusable function to load shipments from Supabase
   const loadShipments = useCallback(async () => {
     const records: {
       id: string | number; harvest_date: string; variety_id: number; plot_id: number;
+      is_windfall?: boolean; shipment_note?: string;
       harvest_quantity?: number; containers: number; container_size: string; edit_version?: number; trader_id: string | number | null; picking_rate?: number | null; picking_cost?: number | null;
     }[] = [];
     // Fetch all pages so the dashboard is not limited by the REST row cap.
@@ -154,8 +163,6 @@ function FarmApp() {
         .order("id", { ascending: false })
         .range(offset, offset + 499);
 
-      console.log("RAW DATA", data);
-      console.log("LOAD ERROR", error);
       if (error) {
         console.error("Error loading shipments:", error);
         return;
@@ -168,6 +175,8 @@ function FarmApp() {
     const uniqueRecords = [...new Map(records.map((record) => [String(record.id), record])).values()];
     const mappedShipments = uniqueRecords.map((record) => ({
       id: String(record.id),
+      is_windfall: !!record.is_windfall,
+      shipment_note: record.shipment_note || "",
       date: record.harvest_date,
       variety: varieties[String(record.variety_id)] || "זן לא ידוע",
       plot: plots[String(record.plot_id)] || "חלקה לא ידועה",
@@ -204,6 +213,8 @@ function FarmApp() {
       `זן: ${varieties[form.variety]}`,
       `חלקה: ${plots[form.plot]}`,
       `כמות קטיף: ${form.containers} מיכלים · ${Math.ceil(form.containers)} מיכלים פיזיים`,
+      ...(form.is_windfall ? ["סוג פרי: נשר"] : []),
+      ...(form.shipment_note.trim() ? [`הערה: ${form.shipment_note.trim()}`] : []),
     ].join("\n");
 
     if (!window.confirm(confirmationMessage)) {
@@ -213,6 +224,8 @@ function FarmApp() {
 
     const newShipment = {
       harvest_date: form.date,
+      is_windfall: form.is_windfall,
+      shipment_note: form.shipment_note.trim(),
       trader_id: Number(defaultEntry(catalog.traders, "1")),
       variety_id: Number(form.variety),
       plot_id: Number(form.plot),
@@ -243,6 +256,8 @@ function FarmApp() {
         plot: defaultEntry(catalog.plots, "3"),
         containers: 1,
         picker: "נביל",
+        is_windfall: false,
+        shipment_note: "",
       });
     }
   };
@@ -361,6 +376,7 @@ function FarmApp() {
               }}
             />}
             <div className="space-y-3 px-4 pb-4 text-sm text-zinc-700">
+              <FruitFilter value={fruitFilter} onChange={setFruitFilter} />
               <div className="grid grid-cols-3 gap-2">
                 {listColumns.map(({ key, label }) => <label key={key} className="min-w-0 text-xs">{label}
                   <select id={`list-${key}`} value={listFilters[key]}
@@ -403,7 +419,7 @@ function FarmApp() {
               )}
               <button
                 type="button"
-                onClick={() => setListFilters({ variety: "", plot: "", containers: "", fromDate: "", toDate: "" })}
+                onClick={() => { setListFilters({ variety: "", plot: "", containers: "", fromDate: "", toDate: "" }); setFruitFilter(""); }}
                 className="min-h-11 rounded-lg border border-zinc-300 px-3"
               >
                 נקה סינון
@@ -430,7 +446,7 @@ function FarmApp() {
                         <button type="button" onClick={() => toggleSort(key)} className="min-h-11 max-w-full" aria-label={`מיון לפי ${label}`}>{label}<span aria-hidden="true">{sortIndicator(key)}</span></button>
                       </th>
                     ))}
-                    <th scope="col" className="px-1 py-2"><span className="sr-only">שיוך תשלום</span></th>
+                    <th scope="col" className="px-1 py-2"><span className="sr-only">שיוך תשלום והערה</span></th>
                     {canCreate && <th scope="col" className="px-1 py-2"><span className="sr-only">פעולות</span></th>}
                   </tr>
                 </thead>
@@ -441,11 +457,13 @@ function FarmApp() {
                         <span dir="ltr">{shipment.date.split("-").reverse().join("/")}</span>
                         {overdueIds.has(shipment.id) && <span className="block whitespace-normal text-[10px] font-semibold text-amber-900" title={`${shipmentAge(shipment.date,farmToday)} ימים משיווק · יתרה פתוחה מעל ${catalog.settings.overdue_days} ימים`}>ממתין לתשלום</span>}
                       </td>
-                      <td className="px-2 py-2">{shipment.variety}</td>
+                      <td className="px-2 py-2">{shipment.variety} <WindfallBadge value={shipment.is_windfall} /></td>
                       <td className="break-words px-2 py-2">{shipment.plot}</td>
                       <td className="px-2 py-2">{shipment.containers}{shipment.containers !== shipment.physicalContainers && <span className="block text-[10px] text-zinc-500">{shipment.physicalContainers} פיזיים</span>}</td>
-                      <td className="px-1 py-2 text-center">
-                        {paidShipmentIds.has(shipment.id) && <span title="שויך תשלום מאושר לשיווק (מלא או חלקי)" className="text-lg font-bold text-green-700"><span aria-hidden="true">₪</span><span className="sr-only">שויך תשלום מאושר לשיווק (מלא או חלקי)</span></span>}
+                      <td className="px-1 py-1 text-center"><div className="flex flex-col items-center">
+                        {paidShipmentIds.has(shipment.id) && <span title="שויך תשלום מאושר לשיווק (מלא או חלקי)" className="text-sm font-bold leading-4 text-green-700"><span aria-hidden="true">₪</span><span className="sr-only">שויך תשלום מאושר לשיווק (מלא או חלקי)</span></span>}
+                        <ShipmentMarkers shipment_note={shipment.shipment_note} compact />
+                      </div>
                       </td>
                       {canCreate && <td className="px-1 py-1"><div className="flex items-center justify-center">
                         <button type="button" disabled={deletingId !== null} onClick={() => setEditingShipment(shipment)} title="עריכת שיווק" aria-label={`ערוך שיווק מתאריך ${shipment.date.split("-").reverse().join("/")}`} className="inline-flex h-11 w-8 shrink-0 items-center justify-center rounded-lg text-blue-700 disabled:opacity-40"><Pencil size={16} aria-hidden="true" /></button>
@@ -538,6 +556,8 @@ function FarmApp() {
                   className="w-full rounded-xl border border-zinc-300 p-3 text-zinc-900"
                 />
 
+                <label className="flex min-h-11 items-center gap-2 text-sm text-zinc-900"><input type="checkbox" checked={form.is_windfall} onChange={event => setForm({ ...form, is_windfall: event.target.checked })} />פרי נשר</label>
+                <label className="block text-sm text-zinc-900">הערת שיווק (רשות)<textarea maxLength={250} rows={2} value={form.shipment_note} onChange={event => setForm({ ...form, shipment_note: event.target.value })} className="mt-1 w-full rounded-xl border border-zinc-300 p-3" /><span className="text-xs text-zinc-500">{Array.from(form.shipment_note).length}/250</span></label>
                 <button
                   onClick={addShipment}
                   className="w-full bg-zinc-900 text-white rounded-xl py-3"
@@ -568,6 +588,7 @@ function FarmApp() {
                   </select>
                 </div>
               </div>
+              <FruitFilter value={fruitFilter} onChange={setFruitFilter} className="px-4 pb-3" />
               <div className="overflow-x-auto">
                 <table className="w-full text-right text-xs text-zinc-700">
                   <caption className="sr-only">רשימת השיווקים האחרונים</caption>
@@ -614,7 +635,7 @@ function FarmApp() {
                           </span>
                           {overdueIds.has(shipment.id)&&<span className="block text-xs text-amber-900">ממתין לתשלום</span>}
                         </td>
-                        <td className="px-3 py-3">{shipment.variety}</td>
+                        <td className="px-3 py-3">{shipment.variety} <ShipmentMarkers {...shipment} /></td>
                         <td className="px-3 py-3">{shipment.plot}</td>
                         <td className="px-3 py-3">{shipment.containers}{shipment.containers !== shipment.physicalContainers && <span className="block text-[10px] text-zinc-500">{shipment.physicalContainers} פיזיים</span>}</td>
                       </tr>

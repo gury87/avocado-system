@@ -3,6 +3,7 @@ export const plots: Record<string, string> = { "1": "כביש 70", "2": "חלק�
 export const paymentMethods = { cheque: "המחאה", bank: "העברה בנקאית", cash: "מזומן" } as const;
 export type Allocation = { harvest_event_id: string; containers: string; net_weight: string };
 export type ReceiptLine = {
+  is_windfall?: boolean;
   id: string; trader_date: string; variety_id: string; gross_weight: string;
   containers: string; tare_weight: string; net_weight: string; price_per_kg: string;
   amount: string; allocations: Allocation[];
@@ -15,6 +16,7 @@ export type Receipt = {
   cancellation_reason?: string;
 };
 export type MatchShipment = {
+  is_windfall?: boolean; shipment_note?: string;
   id: string; trader_id: string; variety_id: string; plot_id: string;
   harvest_date: string; harvest_quantity?: number; containers: number; used_containers: number;
 };
@@ -28,7 +30,7 @@ export type PaidWeight = { harvest_event_id: string; net_weight: number; contain
 export function dateLabel(value: string) { return value ? value.split("-").reverse().join("/") : "—"; }
 export function localToday() { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(new Date()); }
 export function newLine(): ReceiptLine {
-  return { id: crypto.randomUUID(), trader_date: "", variety_id: "1", gross_weight: "", containers: "", tare_weight: "40", net_weight: "", price_per_kg: "", amount: "", allocations: [] };
+  return { id: crypto.randomUUID(), is_windfall: false, trader_date: "", variety_id: "1", gross_weight: "", containers: "", tare_weight: "40", net_weight: "", price_per_kg: "", amount: "", allocations: [] };
 }
 export function newReceipt(): Receipt {
   return { id: crypto.randomUUID(), version: 0, status: "draft", trader_id: "1", payment_date: localToday(), received_date: "", method: "cheque", amount: "", reference: "", notes: "", adjustment_reason: "", lines: [newLine()] };
@@ -62,7 +64,7 @@ export function availableContainers(shipment: MatchShipment, receipt: Receipt, o
   return Math.max(0, Math.round((shipment.containers - shipment.used_containers + ownConfirmed - assignedElsewhere) * 1000) / 1000);
 }
 export function matchCandidates(shipments: MatchShipment[], receipt: Receipt, line: ReceiptLine, original?: Receipt) {
-  return shipments.filter((shipment) => shipment.trader_id === receipt.trader_id && shipment.variety_id === line.variety_id)
+  return shipments.filter((shipment) => shipment.trader_id === receipt.trader_id && shipment.variety_id === line.variety_id && !!shipment.is_windfall === !!line.is_windfall)
     .map((shipment) => {
       const available = availableContainers(shipment, receipt, original, line.id);
       const days = line.trader_date ? Math.round((Date.parse(`${line.trader_date}T00:00:00Z`) - Date.parse(`${shipment.harvest_date}T00:00:00Z`)) / 86400000) : null;
@@ -78,7 +80,7 @@ export function normalizeWorkspace(raw: ReceiptWorkspace): ReceiptWorkspace {
     traders: raw.traders.map((trader) => ({ ...trader, id: String(trader.id) })),
     shipments: raw.shipments.map((shipment) => ({ ...shipment, id: String(shipment.id), trader_id: String(shipment.trader_id), variety_id: String(shipment.variety_id), plot_id: String(shipment.plot_id), containers: Number(shipment.containers), used_containers: Number(shipment.used_containers) })),
     receipts: raw.receipts.map((receipt) => ({ ...receipt, trader_id: String(receipt.trader_id), amount: String(receipt.amount), received_date: receipt.received_date || "",
-      lines: receipt.lines.map((line) => ({ ...line, trader_date: line.trader_date || "", variety_id: String(line.variety_id),
+      lines: receipt.lines.map((line) => ({ ...line, is_windfall: !!line.is_windfall, trader_date: line.trader_date || "", variety_id: String(line.variety_id),
         gross_weight: String(line.gross_weight), containers: String(line.containers), tare_weight: String(line.tare_weight), net_weight: String(line.net_weight), price_per_kg: String(line.price_per_kg), amount: String(line.amount),
         allocations: line.allocations.map((allocation) => ({ ...allocation, harvest_event_id: String(allocation.harvest_event_id), containers: String(allocation.containers), net_weight: String(allocation.net_weight) })),
       })),
@@ -111,6 +113,7 @@ export function receiptError(message: string) {
     CANNOT_UNCONFIRM: "לא ניתן להפוך תקבול מאושר לטיוטה. אפשר לעדכן ולאשר או לבטל אותו.",
     INCOMPLETE_LINE: "חסרים נתונים בשורת פירוט או שהמשקלים אינם תקינים.",
     SHIPMENT_MISMATCH: "אחד השיווקים אינו קיים או שאינו תואם לסוחר ולזן. בדוק את השיוכים.",
+    FRUIT_TYPE_MISMATCH: "לא ניתן לערבב פרי רגיל ונשר באותה שורת תקבול. יש לבחור שיווקים מאותו סוג פרי או לפצל לשורות נפרדות.",
     ALLOCATION_TOTAL_MISMATCH: "סכומי המיכלים והנטו בשיוכים חייבים להיות זהים לשורת הסוחר.",
     CONTAINER_CAPACITY_EXCEEDED: "שויכו יותר מיכלים מהכמות שנותרה באחד השיווקים. רענן את הנתונים ובדוק את השיוכים.",
     EXPLAIN_AMOUNT_DIFFERENCE: "יש להסביר את ההפרש בין סכום התקבול לסכום הפירוט.",

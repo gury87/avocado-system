@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import type { PaidWeight } from "../lib/receipts";
+import ShipmentMarkers, { FruitFilter, WindfallBadge } from "./ShipmentMarkers";
 
 type Shipment = {
+  is_windfall?: boolean; shipment_note?: string;
   id: string;
   date: string;
   plot: string;
@@ -13,11 +15,12 @@ type Shipment = {
 };
 
 export default function Dashboard({ shipments, paidWeights, weightsError }: { shipments: Shipment[]; paidWeights: PaidWeight[] | null; weightsError: boolean }) {
-  const [filters, setFilters] = useState({ from: "", to: "", plot: "", variety: "" });
+  const [filters, setFilters] = useState({ from: "", to: "", plot: "", variety: "", fruit: "" });
   const [groupBy, setGroupBy] = useState<"plot" | "variety" | "both">("plot");
   const invalidRange = Boolean(filters.from && filters.to && filters.from > filters.to);
   const filtered = shipments.filter((shipment) =>
     !invalidRange &&
+    (!filters.fruit || !!shipment.is_windfall === (filters.fruit === "windfall")) &&
     (!filters.from || shipment.date >= filters.from) &&
     (!filters.to || shipment.date <= filters.to) &&
     (!filters.plot || shipment.plot === filters.plot) &&
@@ -32,24 +35,26 @@ export default function Dashboard({ shipments, paidWeights, weightsError }: { sh
   const unpaidByVariety = new Map<string, number>();
   for (const shipment of filtered) {
     const remaining = Math.max(0, shipment.physicalContainers - (weightById.get(shipment.id)?.containers || 0));
-    unpaidByVariety.set(shipment.variety, (unpaidByVariety.get(shipment.variety) || 0) + remaining);
+    const key = shipment.variety + (shipment.is_windfall ? " · נשר" : "");
+    unpaidByVariety.set(key, (unpaidByVariety.get(key) || 0) + remaining);
   }
   const unpaidTotal = [...unpaidByVariety.values()].reduce((sum, count) => sum + count, 0);
   const partialWeight = paidContainers + 0.0005 < physicalTotal;
   const kgLabel = (value: number) => value.toLocaleString("he-IL", { maximumFractionDigits: 3 });
-  const groups = new Map<string, { plot: string; variety: string; containers: number; physicalContainers: number; kg: number; paidContainers: number }>();
+  const groups = new Map<string, { plot: string; variety: string; is_windfall: boolean; shipments: Shipment[]; containers: number; physicalContainers: number; kg: number; paidContainers: number }>();
   for (const shipment of filtered) {
     const plot = groupBy === "variety" ? "" : shipment.plot;
     const variety = groupBy === "plot" ? "" : shipment.variety;
-    const key = JSON.stringify([plot, variety]);
+    const key = JSON.stringify([plot, variety, !!shipment.is_windfall]);
     const existing = groups.get(key);
     const paid = weightById.get(shipment.id);
     if (existing) {
+      existing.shipments.push(shipment);
       existing.containers = Math.round((existing.containers + shipment.containers)*100)/100;
       existing.physicalContainers += shipment.physicalContainers;
       existing.kg += paid?.net_weight || 0;
       existing.paidContainers += paid?.containers || 0;
-    } else groups.set(key, { plot, variety, containers: shipment.containers, physicalContainers: shipment.physicalContainers, kg: paid?.net_weight || 0, paidContainers: paid?.containers || 0 });
+    } else groups.set(key, { plot, variety, is_windfall: !!shipment.is_windfall, shipments: [shipment], containers: shipment.containers, physicalContainers: shipment.physicalContainers, kg: paid?.net_weight || 0, paidContainers: paid?.containers || 0 });
   }
   const rows = [...groups.entries()].sort(([, a], [, b]) =>
     a.plot.localeCompare(b.plot, "he") || a.variety.localeCompare(b.variety, "he")
@@ -61,6 +66,7 @@ export default function Dashboard({ shipments, paidWeights, weightsError }: { sh
       <div className="rounded-2xl border border-zinc-200 bg-white p-4">
         <h2 className="mb-3 text-lg font-semibold">סינון נתונים</h2>
         <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2">
+          <FruitFilter value={filters.fruit} onChange={fruit => setFilters({ ...filters, fruit })} />
           <label className="min-w-0 text-sm">
             <span className="mb-1 block">מתאריך שיווק</span>
             <input type="date" value={filters.from} max={filters.to || undefined}
@@ -86,7 +92,7 @@ export default function Dashboard({ shipments, paidWeights, weightsError }: { sh
           ))}
         </div>
         {invalidRange && <p role="alert" className="mt-3 text-sm text-red-600">תאריך הסיום חייב להיות בתאריך ההתחלה או אחריו.</p>}
-        <button type="button" onClick={() => setFilters({ from: "", to: "", plot: "", variety: "" })}
+        <button type="button" onClick={() => setFilters({ from: "", to: "", plot: "", variety: "", fruit: "" })}
           className="mt-3 min-h-11 rounded-lg border border-zinc-300 px-3 text-sm">נקה סינון</button>
       </div>
 
@@ -95,6 +101,7 @@ export default function Dashboard({ shipments, paidWeights, weightsError }: { sh
           <h2 className="text-sm text-zinc-500">סה״כ מיכלים בקטיף</h2>
           <p className="mt-2 break-words text-3xl font-bold">{invalidRange ? "—" : total.toLocaleString("he-IL")}</p>
           <p className="mt-1 text-xs text-zinc-500">{filtered.length} שיווקים בסינון הנוכחי · {physicalTotal.toLocaleString("he-IL")} מיכלים פיזיים</p>
+          {filtered.some(s => s.is_windfall) && <p className="mt-1 text-xs text-orange-900">מתוכם נשר: {kgLabel(filtered.filter(s => s.is_windfall).reduce((sum,s) => sum+s.containers,0))} מיכלים בקטיף</p>}
         </div>
         <div className="rounded-2xl border border-zinc-200 bg-white p-4">
           <h2 className="text-sm text-zinc-500">משקל נטו ששולם (ק״ג)</h2>
@@ -105,6 +112,7 @@ export default function Dashboard({ shipments, paidWeights, weightsError }: { sh
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
           <h2 className="text-sm text-amber-900">מיכלים פיזיים שטרם שולמו</h2>
           <p data-unpaid-total className="mt-2 break-words text-3xl font-bold">{weightAvailable && !invalidRange ? kgLabel(unpaidTotal) : "—"}</p>
+          {weightAvailable && filtered.some(s => s.is_windfall) && <p className="text-xs text-orange-900">מתוכם נשר: {kgLabel(filtered.filter(s => s.is_windfall).reduce((sum,s) => sum+Math.max(0,s.physicalContainers-(weightById.get(s.id)?.containers||0)),0))} מיכלים פיזיים</p>}
           <p className="mt-1 text-xs text-zinc-600">{weightsError ? "לא ניתן לטעון נתוני תשלום" : !weightAvailable ? "טוען נתוני תשלום…" : invalidRange ? "יש לתקן את טווח התאריכים" : "לפי הסינון הנוכחי · לאחר הפחתת שיוכים מאושרים"}</p>
         </div>
       </div>
@@ -147,7 +155,7 @@ export default function Dashboard({ shipments, paidWeights, weightsError }: { sh
                 <tr key={key}>
                   {groupBy !== "variety" && <td className="px-3 py-3">{row.plot || "לא ידוע"}</td>}
                   {groupBy !== "plot" && <td className="px-3 py-3">{row.variety || "לא ידוע"}</td>}
-                  <td className="px-3 py-3">{row.containers.toLocaleString("he-IL")}</td>
+                  <td className="px-3 py-3">{row.containers.toLocaleString("he-IL")} <WindfallBadge value={row.is_windfall} /><details className="mt-1 text-xs"><summary className="min-h-11 cursor-pointer">שיווקים בקבוצה</summary>{row.shipments.map(s => <div key={s.id} className="border-t py-1">{s.date.split("-").reverse().join("/")} · {s.containers} מיכלים <ShipmentMarkers {...s} /></div>)}</details></td>
                   <td className="px-3 py-3">
                     {weightAvailable && row.paidContainers > 0 ? <>{kgLabel(row.kg)}{row.paidContainers + 0.0005 < row.physicalContainers && <span className="block text-xs text-amber-800">חלקי</span>}</> : <span aria-label="נתוני משקל אינם זמינים">—</span>}
                   </td>

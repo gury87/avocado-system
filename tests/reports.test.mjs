@@ -73,3 +73,20 @@ test("Fractional harvest totals stay separate from physical receipt balances", (
   assert.equal(full.unpaid,0);assert.equal(full.kg,150);
   assert.equal(groupReport([full],()=>"all")[0].harvestQuantity,1.25);
 });
+
+test("Windfall is included in totals, filters independently, and has a separate optional price series", () => {
+  const rows=buildReport(data,filters,"2026-12-25");
+  const regular={...rows[0],kg:100,revenue:40000,shipment:{...rows[0].shipment,id:'regular',is_windfall:false}};
+  const fallen={...regular,kg:200,revenue:30000,shipment:{...regular.shipment,id:'fallen',is_windfall:true,shipment_note:'רוח'}};
+  const chart=monthlyVarietyPrices([regular,fallen]);
+  assert.equal(chart.series.length,1);assert.equal(chart.series[0].points[0].price,4);
+  const both=monthlyVarietyPrices([regular,fallen],true);
+  assert.equal(both.series.length,2);
+  assert.equal(both.series.find(s=>s.is_windfall).points[0].price,1.5);
+  assert.equal(both.series.find(s=>!s.is_windfall).points[0].price,4);
+  const all=groupReport([regular,fallen],()=> 'all')[0];assert.equal(all.kg,300);assert.equal(all.revenue,70000);
+  const mixed={...data,shipments:[regular.shipment,fallen.shipment],receipts:[]};
+  assert.equal(buildReport(mixed,filters,'2026-12-25').length,2);
+  assert.deepEqual(buildReport(mixed,{...filters,fruit:'windfall'},'2026-12-25').map(r=>r.shipment.id),['fallen']);
+  assert.deepEqual(buildReport(mixed,{...filters,fruit:'regular'},'2026-12-25').map(r=>r.shipment.id),['regular']);
+});

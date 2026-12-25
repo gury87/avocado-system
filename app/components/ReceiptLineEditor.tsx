@@ -8,6 +8,7 @@ import {
 import { useCatalog } from "./FarmCatalog";
 import { catalogOptions } from "../lib/catalog";
 import WeightBreakdown from "./WeightBreakdown";
+import ShipmentMarkers, { WindfallBadge } from "./ShipmentMarkers";
 
 const inputClass = "mt-1 min-h-11 w-full min-w-0 rounded-lg border border-zinc-300 bg-white p-2 text-base font-normal";
 
@@ -45,8 +46,13 @@ export default function ReceiptLineEditor({ receipt, line, position, workspace, 
   return <details open className="rounded-2xl border border-zinc-200 bg-white">
     <summary className="min-h-11 cursor-pointer p-4 font-semibold">
       שורה {position} · {varieties[line.variety_id]} · {line.containers || "0"} מיכלים · {money(cents(line.amount))}
+      {" "}<WindfallBadge value={line.is_windfall} />
     </summary>
     <div className="space-y-4 px-4 pb-4">
+      <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={!!line.is_windfall} onChange={event => {
+        if (line.allocations.length && !window.confirm("שינוי סוג הפרי ינקה את השיוכים בשורה זו. להמשיך?")) return;
+        onChange({ ...line, is_windfall: event.target.checked, allocations: [] });
+      }} />פרי נשר בשורת תקבול זו</label>
       <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2">
         <label className="min-w-0 text-sm">תאריך אצל הסוחר<input type="date" value={line.trader_date} onChange={(e) => update("trader_date", e.target.value)} className={inputClass} /></label>
         <label className="min-w-0 text-sm">זן<select value={line.variety_id} onChange={(e) => update("variety_id", e.target.value)} className={inputClass}>{catalogOptions(catalog.varieties,original?.lines.find((l)=>l.id===line.id)?.variety_id).map((e) => <option key={e.id} value={e.id}>{e.name}{e.active?"":" (לא פעיל)"}</option>)}</select></label>
@@ -69,6 +75,7 @@ export default function ReceiptLineEditor({ receipt, line, position, workspace, 
           const candidate = candidates.find((item) => item.id === allocation.harvest_event_id);
           return <div key={allocation.harvest_event_id} className="space-y-2 rounded-xl border border-green-200 bg-green-50 p-3">
             <p className="text-sm">{shipment ? `${dateLabel(shipment.harvest_date)} · ${varieties[shipment.variety_id]} · ${plots[shipment.plot_id] || "חלקה לא ידועה"}` : "שיווק לא זמין"}</p>
+            {shipment && <ShipmentMarkers {...shipment} />}
             {candidate && <p className="text-xs text-zinc-600">ניתן לשייך לשורה זו עד {candidate.available} מיכלים</p>}
             <div className="grid grid-cols-2 gap-2">
               {([ ["containers", "מיכלים פיזיים בשיוך"], ["net_weight", "נטו בשיוך (ק״ג)"] ] as const).map(([key, label]) => <label key={key} className="min-w-0 text-xs">{label}<input type="number" inputMode="decimal" min={key === "containers" ? "0.001" : "0"} step="0.001" value={allocation[key]} className={inputClass} onChange={(e) => onChange({ ...line, allocations: line.allocations.map((item, i) => i === index ? { ...item, [key]: e.target.value } : item) })} /></label>)}
@@ -81,12 +88,13 @@ export default function ReceiptLineEditor({ receipt, line, position, workspace, 
         </p>
         {shown.filter((candidate) => !line.allocations.some((allocation) => allocation.harvest_event_id === candidate.id)).map((candidate) => <div key={candidate.id} className="rounded-lg border border-zinc-200 p-3 text-sm">
           <p className="font-medium">{dateLabel(candidate.harvest_date)} · {plots[candidate.plot_id] || "חלקה לא ידועה"}</p>
+          <ShipmentMarkers {...candidate} />
           <p>{candidate.available} מיכלים פיזיים זמינים לשורה</p>
           {candidate.harvest_quantity != null && Number(candidate.harvest_quantity) !== candidate.containers && <p className="text-xs text-zinc-500">דיווח קטיף: {candidate.harvest_quantity} מיכלים · נמסרו {candidate.containers} פיזיים</p>}
           <p className="text-xs text-zinc-500">זן וסוחר תואמים{candidate.exact ? " · כמות מיכלים תואמת" : ""}{candidate.days !== null ? ` · הפרש ${Math.abs(candidate.days)} ימים${candidate.days < 0 ? " (השיווק מאוחר מתאריך הסוחר)" : ""}` : ""}</p>
           <button type="button" onClick={() => addAllocation(candidate.id)} className="mt-2 min-h-11 w-full rounded-lg bg-zinc-900 px-3 text-white">שייך לשורה</button>
         </div>)}
-        {candidates.length === 0 && <p className="text-sm text-zinc-500">אין שיווקים זמינים התואמים לסוחר ולזן. אפשר לשמור טיוטה ולהשלים את השיוך בהמשך.</p>}
+        {candidates.length === 0 && <p className="text-sm text-zinc-500">אין שיווקים זמינים התואמים לסוחר, לזן ולסוג הפרי. אפשר לשמור טיוטה ולהשלים את השיוך בהמשך.</p>}
         <button type="button" onClick={() => setShowAll(!showAll)} className="min-h-11 text-sm underline">{showAll ? "הצג הצעות מובילות" : "בחירה ידנית — כל השיווקים המתאימים"}</button>
       </div>
       <button type="button" className="min-h-11 text-sm text-red-700" onClick={() => { if (window.confirm("להסיר את שורת הפירוט והשיוכים שלה?")) onRemove(); }}>הסר שורת פירוט</button>

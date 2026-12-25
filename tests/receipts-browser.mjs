@@ -81,6 +81,7 @@ try {
   let documents = [];
   const storedFiles = new Set();
   let photoFixture = "";
+  let windfallPhase = false;
   let backupDispatches = 0;
   let backupLoadFails = false;
   handlers.set("Fetch.requestPaused", [(event) => {
@@ -131,7 +132,7 @@ try {
       } else if (url.pathname.endsWith("/get_paid_shipment_weights")) body = paidWeights();
       else if (url.pathname.endsWith("/get_farm_reports")) {
         assert.equal(role, "admin");
-        body = { ...workspace, traders: [...workspace.traders, { id: "2", name: "סוחר נוסף" }], shipments: [
+        body = { ...workspace, traders: [...workspace.traders, { id: "2", name: "סוחר נוסף" }], shipments: windfallPhase ? workspace.shipments.map(s => ({...s,picking_cost:130*Number(s.harvest_quantity??s.containers)})) : [
           { ...workspace.shipments[0], containers: 4, harvest_quantity:4, picking_cost: 520 },
           { id: "2", trader_id: "2", variety_id: "1", plot_id: "2", harvest_date: "2026-09-10", containers: 3, picking_cost: null },
         ] };
@@ -166,11 +167,11 @@ try {
         body = workspace;
       } else if (url.pathname.endsWith("/get_shipment_edit_state")) {
         const request = JSON.parse(event.request.postData);
-        body = { has_payment: workspace.receipts.some(r => r.status === "confirmed" && r.lines.some(l => l.allocations.some(a => a.harvest_event_id === request.target_id))) };
+        body = { has_payment: workspace.receipts.some(r => r.status === "confirmed" && r.lines.some(l => l.allocations.some(a => a.harvest_event_id === request.target_id))), has_active_allocation: workspace.receipts.some(r => r.status !== "cancelled" && r.lines.some(l => l.allocations.some(a => a.harvest_event_id === request.target_id))) };
       } else if (url.pathname.endsWith("/get_shipment_traders")) {
         assert.ok(role === "admin" || role === "worker");
         body = catalog.traders.map(e=>({id:e.id,name:e.name}));
-      } else if (url.pathname.endsWith("/edit_farm_shipment_quantity")) {
+      } else if (url.pathname.endsWith("/edit_farm_shipment_details")) {
         assert.ok(role === "admin" || role === "worker");
         const request = JSON.parse(event.request.postData);
         assert.equal(request.expected_version, shipmentVersion);
@@ -179,8 +180,9 @@ try {
           return;
         }
         Object.assign(workspace.shipments[0], { harvest_date: request.new_date,
+          is_windfall: request.new_is_windfall, shipment_note: request.new_shipment_note.trim(),
           variety_id: String(request.new_variety_id), plot_id: String(request.new_plot_id), containers: Math.ceil(request.new_containers), harvest_quantity: request.new_containers, trader_id: request.new_trader_id });
-        shipmentVersion++; body = { id: "1", edit_version: shipmentVersion, harvest_quantity: request.new_containers, containers: Math.ceil(request.new_containers), picking_rate:workspace.shipments[0].picking_rate??130, picking_cost:(workspace.shipments[0].picking_rate??130)*request.new_containers };
+        shipmentVersion++; body = { id: "1", edit_version: shipmentVersion, is_windfall: workspace.shipments[0].is_windfall, shipment_note: workspace.shipments[0].shipment_note, harvest_quantity: request.new_containers, containers: Math.ceil(request.new_containers), picking_rate:workspace.shipments[0].picking_rate??130, picking_cost:(workspace.shipments[0].picking_rate??130)*request.new_containers };
       } else if (url.pathname.endsWith("/delete_farm_receipt")) {
         assert.equal(role, "admin");
         const request = JSON.parse(event.request.postData);
@@ -225,7 +227,7 @@ try {
     await evaluate(`(() => { const button=[...document.querySelectorAll('button')].find(item=>item.textContent.trim()===${JSON.stringify(value)}); if(!button || button.disabled) throw Error('Button unavailable: '+${JSON.stringify(value)}); button.click(); })()`);
   };
   const fill = async (label, value) => {
-    await evaluate(`(() => { const label=[...document.querySelectorAll('label')].find(item=>item.textContent.startsWith(${JSON.stringify(label)})); const input=label?.querySelector('input,select'); if(!input) throw Error('Input missing'); Object.getOwnPropertyDescriptor(input.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)}); input.dispatchEvent(new Event('input',{bubbles:true})); input.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    await evaluate(`(() => { const label=[...document.querySelectorAll('label')].find(item=>item.textContent.startsWith(${JSON.stringify(label)})); const input=label?.querySelector('input,select,textarea'); if(!input) throw Error('Input missing'); Object.getOwnPropertyDescriptor(input.tagName==='SELECT'?HTMLSelectElement.prototype:input.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)}); input.dispatchEvent(new Event('input',{bubbles:true})); input.dispatchEvent(new Event('change',{bubbles:true})); })()`);
   };
   const screenshot = async (name) => {
     const dimensions = await evaluate("({viewport:innerWidth,content:document.documentElement.scrollWidth})");
@@ -291,6 +293,8 @@ try {
     assert.ok(await evaluate(`!![...document.querySelectorAll('dialog label')].find(l=>l.textContent.startsWith(${JSON.stringify(title)}))?.querySelector('input,select')?.disabled`), `${title} is locked after payment`);
   }
   await fill("חלקה", "2");
+  assert.equal(await evaluate("[...document.querySelectorAll('dialog label')].find(l=>l.textContent.startsWith('הערת שיווק')).querySelector('textarea').disabled"),false,"Paid shipment notes remain editable");
+  await fill("הערת שיווק","הערה לאחר תשלום <b>טקסט בלבד</b>");
   await waitFor(() => evaluate("[...document.querySelectorAll('label')].find(l=>l.textContent.startsWith('סוחר'))?.querySelector('select')?.options.length>=3"), "shipment traders loaded");
   assert.equal(shipmentVersion, 0); assert.equal(workspace.shipments[0].trader_id, "1");
   await waitText("אין מסמכים מצורפים");
@@ -401,6 +405,7 @@ try {
   assert.equal(excel.readUInt32LE(0), 0x04034b50);
   assert.ok(excel.includes(Buffer.from("xl/worksheets/sheet6.xml")));
   assert.ok(excel.includes(Buffer.from("xl/worksheets/sheet8.xml")));
+  assert.ok(excel.includes(Buffer.from("הערה לאחר תשלום &lt;b&gt;טקסט בלבד&lt;/b&gt;")), "Shipment notes are exported as escaped text");
   await fill("סוחר", "2");
   assert.ok((await text()).includes("חסרים נתוני עלות"));
   await click("יתרות סוחרים");
@@ -507,13 +512,24 @@ try {
 
   // Enter a fractional harvest through the actual single-field mobile form.
   role="worker";await seedSession();await page("Page.navigate",{url:origin});await waitText("שיווק חדש");
+  assert.equal(await evaluate("[...document.querySelectorAll('label')].find(l=>l.textContent.includes('פרי נשר')).querySelector('input').checked"),false);
+  await evaluate("[...document.querySelectorAll('label')].find(l=>l.textContent.includes('פרי נשר')).querySelector('input').click()");
+  await fill("הערת שיווק","נאסף אחרי הרוח <b>טקסט בלבד</b>");
   await evaluate(`(()=>{const input=document.querySelector('input[aria-label="מספר מיכלים"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'1.25');input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await click("שמור שיווק");
   await waitFor(()=>workspace.shipments[0].harvest_quantity===1.25,"fractional insert saved");
   assert.equal(workspace.shipments[0].containers,2);
+  assert.equal(workspace.shipments[0].is_windfall,true);
+  assert.equal(workspace.shipments[0].shipment_note,"נאסף אחרי הרוח <b>טקסט בלבד</b>");
+  await waitFor(()=>evaluate("![...document.querySelectorAll('label')].find(l=>l.textContent.includes('פרי נשר')).querySelector('input').checked"),"Windfall checkbox resets after save");
+  assert.equal(await evaluate("[...document.querySelectorAll('label')].find(l=>l.textContent.startsWith('הערת שיווק')).querySelector('textarea').value"),"");
   await click("שיווקים");await waitText("רשימת שיווקים");
   await waitFor(()=>evaluate("document.querySelector('[data-shipment-list] tbody').textContent.includes('1.25')"),"reported quantity displayed");
   assert.ok(await evaluate("document.querySelector('[data-shipment-list] tbody').textContent.includes('2 פיזיים')"));
+  assert.ok(await evaluate("!!document.querySelector('[data-shipment-list] [data-windfall]')"));
+  await evaluate("document.querySelector('button[aria-label=\"הצג הערת שיווק\"]').click()");await waitText("נאסף אחרי הרוח");
+  assert.equal(await evaluate("!!document.querySelector('dialog[aria-label=\"הערת שיווק\"] b')"),false,"Note content is escaped, never HTML");
+  await screenshot("windfall-note-mobile-320.png");await click("סגירת הערה");
   await screenshot("fractional-shipment-mobile-320.png");
   await click("דשבורד");await waitText("סה״כ מיכלים בקטיף");
   assert.equal(await evaluate("document.querySelector('[data-unpaid-total]').textContent"),"2");
@@ -524,6 +540,28 @@ try {
   await fill("מספר מיכלים","0.75");await click("שמור שינויים");
   await waitFor(()=>evaluate("!document.querySelector('dialog[open]')"),"fractional edit saved");
   assert.equal(workspace.shipments[0].harvest_quantity,0.75);assert.equal(workspace.shipments[0].containers,1);
+  // A receipt may have normal and windfall lines, never mixed assignments.
+  windfallPhase=true;
+  workspace.shipments.push({id:"2",trader_id:"1",variety_id:"1",plot_id:"2",harvest_date:workspace.shipments[0].harvest_date,containers:1,harvest_quantity:1,used_containers:0,is_windfall:false,shipment_note:"רגיל בנפרד"});
+  role="admin";await seedSession();await page("Page.navigate",{url:origin});await waitText("תקבולים");await click("תקבולים");await waitText("תקבול חדש");
+  await click("תקבול חדש");await waitText("פרטי התקבול");
+  await fill("סכום התקבול בפועל","150");await fill("תאריך אצל הסוחר",workspace.shipments[0].harvest_date);
+  await fill("משקל ברוטו","140");await fill("מספר מיכלים","1");await fill("משקל נטו","100");await fill("מחיר לק״ג","1.5");
+  assert.equal(await evaluate("!!document.querySelector('[data-windfall]')"),false,"Normal line excludes windfall candidates");
+  await evaluate("[...document.querySelectorAll('label')].find(l=>l.textContent.includes('פרי נשר בשורת')).querySelector('input').click()");
+  await waitFor(()=>evaluate("!!document.querySelector('[data-windfall]')"),"windfall candidate appears");
+  assert.equal(await evaluate("[...document.querySelectorAll('button')].filter(b=>b.textContent==='שייך לשורה').length"),1);
+  await screenshot("windfall-receipt-mobile-320.png");
+  await click("שייך לשורה");await waitText("שויכו 1 מתוך 1");
+  await click("אישור סופי ושמירה");await waitText("התקבול אושר ונשמר");
+  assert.equal(workspace.receipts.at(-1).lines[0].is_windfall,true);
+  assert.equal(workspace.receipts.at(-1).lines[0].allocations[0].harvest_event_id,"1");
+  await click("דוחות ומעקב");await waitText("יתרות פתוחות לפי סוחר");await click("מחירים ומגמות");await waitText("אין נתוני תשלום מאושרים");
+  assert.equal(await evaluate("!!document.querySelector('svg[aria-label^=\"ציר X חודש\"]')"),false,"Prices exclude windfall by default");
+  await evaluate("[...document.querySelectorAll('label')].find(l=>l.textContent.includes('הצג גם מחירי נשר')).querySelector('input').click()");
+  await waitFor(()=>evaluate("!!document.querySelector('svg path[stroke-dasharray=\"6 4\"]')"),"Windfall price series is dashed");
+  assert.ok((await text()).includes("נשר"));await screenshot("windfall-prices-mobile-320.png");
+  await fill("סוג פרי","regular");await waitText("אין נתוני תשלום מאושרים");
   assert.deepEqual(errors, []);
   console.log(`Browser checks passed: receipts, dashboard, mobile shipments, reports/filters, Excel download, shipment/receipt documents and role permissions. Screenshots: ${temp}`);
 } catch (error) {

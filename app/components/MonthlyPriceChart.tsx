@@ -5,8 +5,9 @@ import { monthlyVarietyPrices, type ReportRow } from "../lib/reports";
 const colors = ["#15803d", "#1d4ed8", "#b45309", "#a21caf", "#0e7490", "#be123c", "#6d28d9", "#4d7c0f"];
 function color(id: string) { return colors[([...id].reduce((n,c)=>n*31+c.charCodeAt(0),0) >>> 0) % colors.length]; }
 const number = (n:number)=>n.toLocaleString("he-IL",{maximumFractionDigits:2});
-export default function MonthlyPriceChart({ rows, varieties }: { rows: ReportRow[]; varieties: Record<string,string> }) {
-  const chart=monthlyVarietyPrices(rows);
+export default function MonthlyPriceChart({ rows, varieties, includeWindfall = false }: { rows: ReportRow[]; varieties: Record<string,string>; includeWindfall?: boolean }) {
+  const chart=monthlyVarietyPrices(rows, includeWindfall);
+  const label = (id: string) => (varieties[id.split(":")[0]] || id) + (id.endsWith(":windfall") ? " — נשר" : "");
   const [selected,setSelected]=useState("");
   const points=chart.series.flatMap(s=>s.points.flatMap(p=>p?[{...p,id:s.id,key:s.id+":"+p.month}]:[]));
   const detail=points.find(p=>p.key===selected);
@@ -23,16 +24,16 @@ export default function MonthlyPriceChart({ rows, varieties }: { rows: ReportRow
         {chart.months.map((month,i)=>(i===0||i===chart.months.length-1||i%Math.max(1,Math.ceil(chart.months.length/3))===0)&&<text key={month} x={x(i)} y="232" textAnchor="end" transform={`rotate(-30 ${x(i)} 232)`} fontSize="14">{month}</text>)}
         <text x="190" y="282" fontSize="16" textAnchor="middle">חודש</text>
         {chart.series.map(s=><g key={s.id}>
-          <path d={s.points.map((p,i)=>p?`${i>0&&s.points[i-1]?"L":"M"}${x(i)},${y(p.price)}`:"").join(" ")} fill="none" stroke={color(s.id)} strokeWidth="2.5"/>
+          <path d={s.points.map((p,i)=>p?`${i>0&&s.points[i-1]?"L":"M"}${x(i)},${y(p.price)}`:"").join(" ")} fill="none" stroke={color(s.id)} strokeWidth="2.5" strokeDasharray={s.is_windfall?"6 4":undefined}/>
           {s.points.map((p,i)=>p&&<g key={p.month}>
             <circle cx={x(i)} cy={y(p.price)} r="4" fill={color(s.id)}/>
-            <circle cx={x(i)} cy={y(p.price)} r="12" fill="transparent" tabIndex={0} role="button" aria-label={`${varieties[s.id]||s.id}, ${p.month}: ${number(p.price)} ₪ לק״ג, ${number(p.kg)} ק״ג`} onClick={()=>setSelected(s.id+":"+p.month)} onFocus={()=>setSelected(s.id+":"+p.month)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setSelected(s.id+":"+p.month);}}}><title>{varieties[s.id]||s.id} · {p.month} · {number(p.price)} ₪ לק״ג · {number(p.kg)} ק״ג</title></circle>
+            <circle cx={x(i)} cy={y(p.price)} r="12" fill="transparent" tabIndex={0} role="button" aria-label={`${label(s.id)}, ${p.month}: ${number(p.price)} ₪ לק״ג, ${number(p.kg)} ק״ג`} onClick={()=>setSelected(s.id+":"+p.month)} onFocus={()=>setSelected(s.id+":"+p.month)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setSelected(s.id+":"+p.month);}}}><title>{label(s.id)} · {p.month} · {number(p.price)} ₪ לק״ג · {number(p.kg)} ק״ג</title></circle>
           </g>)}
         </g>)}
       </svg>
-      <ul className="flex flex-wrap gap-x-4 gap-y-2 text-xs">{chart.series.map(s=><li key={s.id} className="flex items-center gap-1"><span className="inline-block h-1 w-5" style={{backgroundColor:color(s.id)}}/>{varieties[s.id]||s.id}</li>)}</ul>
-      <label className="mt-3 block text-sm">פירוט נקודה<select value={detail?selected:""} onChange={e=>setSelected(e.target.value)} className="mt-1 min-h-11 w-full rounded-lg border p-2 text-base"><option value="">בחרו חודש וזן</option>{points.map(p=><option key={p.key} value={p.key}>{p.month} · {varieties[p.id]||p.id}</option>)}</select></label>
-      <p aria-live="polite" className="mt-2 min-h-10 text-sm">{detail?`${varieties[detail.id]||detail.id} · ${detail.month}: ${number(detail.price)} ₪ לק״ג · ${number(detail.kg)} ק״ג`:"בחרו נקודה בגרף או ברשימה להצגת המחיר והמשקל."}</p>
+      <ul className="flex flex-wrap gap-x-4 gap-y-2 text-xs">{chart.series.map(s=><li key={s.id} className="flex items-center gap-1"><span className="inline-block h-1 w-5" style={{backgroundColor:color(s.id)}}/>{label(s.id)}</li>)}</ul>
+      <label className="mt-3 block text-sm">פירוט נקודה<select value={detail?selected:""} onChange={e=>setSelected(e.target.value)} className="mt-1 min-h-11 w-full rounded-lg border p-2 text-base"><option value="">בחרו חודש וזן</option>{points.map(p=><option key={p.key} value={p.key}>{p.month} · {label(p.id)}</option>)}</select></label>
+      <p aria-live="polite" className="mt-2 min-h-10 text-sm">{detail?`${label(detail.id)} · ${detail.month}: ${number(detail.price)} ₪ לק״ג · ${number(detail.kg)} ק״ג`:"בחרו נקודה בגרף או ברשימה להצגת המחיר והמשקל."}</p>
     </>}
   </section>;
 }
